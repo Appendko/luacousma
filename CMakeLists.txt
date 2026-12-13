@@ -34,3 +34,25 @@ target_link_libraries(lua547_libs PUBLIC lua547_core)
 add_executable(lua_static ${LUA547_DIR}/lua.c)
 target_link_libraries(lua_static PRIVATE lua547_libs)
 target_link_options(lua_static PRIVATE -static-libgcc)
+
+# ---- engine (no Lua) ----
+add_library(lcm_engine STATIC
+  engine/lcm_util.c
+  engine/lcm_looptags.c
+  engine/lcm_audio_impl.c)
+target_include_directories(lcm_engine PUBLIC
+  ${PROJECT_SOURCE_DIR}/engine
+  ${PROJECT_SOURCE_DIR}/third_party/miniaudio
+  ${PROJECT_SOURCE_DIR}/third_party/stb_vorbis)
+set_source_files_properties(engine/lcm_audio_impl.c PROPERTIES COMPILE_OPTIONS "-w")
+if(NOT WIN32)
+  target_link_libraries(lcm_engine PUBLIC m dl pthread)
+endif()
+
+if(LCM_BUILD_TESTS)
+  set(LCM_FIXTURES ${PROJECT_SOURCE_DIR}/tests/fixtures)
+  add_executable(test_looptags tests/engine/test_looptags.c)
+  target_include_directories(test_looptags PRIVATE tests/engine)
+  target_link_libraries(test_looptags PRIVATE lcm_engine)
+  add_test(NAME engine.looptags COMMAND test_looptags ${LCM_FIXTURES})
+endif()
