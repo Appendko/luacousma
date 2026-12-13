@@ -39,6 +39,7 @@ target_link_options(lua_static PRIVATE -static-libgcc)
 add_library(lcm_engine STATIC
   engine/lcm_util.c
   engine/lcm_looptags.c
+  engine/lcm_engine.c
   engine/lcm_audio_impl.c)
 target_include_directories(lcm_engine PUBLIC
   ${PROJECT_SOURCE_DIR}/engine
@@ -55,4 +56,8 @@ if(LCM_BUILD_TESTS)
   target_include_directories(test_looptags PRIVATE tests/engine)
   target_link_libraries(test_looptags PRIVATE lcm_engine)
   add_test(NAME engine.looptags COMMAND test_looptags ${LCM_FIXTURES})
+  add_executable(test_engine tests/engine/test_engine.c)
+  target_include_directories(test_engine PRIVATE tests/engine)
+  target_link_libraries(test_engine PRIVATE lcm_engine)
+  add_test(NAME engine.core COMMAND test_engine ${LCM_FIXTURES} WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
 endif()
