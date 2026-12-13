@@ -31,10 +31,10 @@
 In an **MSYS2 MINGW64** terminal:
 
 ```bash
-pacman -S --needed mingw-w64-x86_64-vorbis-tools mingw-w64-x86_64-lua
+pacman -S --needed mingw-w64-x86_64-libvorbis mingw-w64-x86_64-lua54
 ```
 
-`vorbis-tools` provides `oggenc`, needed in Task 2 to generate fixtures. `lua` provides Lua 5.4 for the generic variant in Task 4. GCC 16.2, CMake 4.5.1 and Ninja are already installed in `C:\msys64\mingw64\bin`.
+`libvorbis` (it pulls in `libogg`) is used by the fixture encoder `tests/fixtures/make_ogg.c` in Task 2. MSYS2 has no `vorbis-tools`/`oggenc` for MINGW64. `lua54` provides Lua 5.4.9 for the generic variant in Task 4. **Do not use `mingw-w64-x86_64-lua`: it is Lua 5.5.** GCC 16.2, CMake 4.5.1 and Ninja are already installed in `C:\msys64\mingw64\bin`.
 
 ## Implementation decisions that refine the spec
 
@@ -215,7 +215,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 ### Task 2: Utilities, OGG loop-tag probe and test fixtures
 
 **Files:**
-- Create: `engine/lcm_util.h`, `engine/lcm_util.c`, `engine/lcm_looptags.h`, `engine/lcm_looptags.c`, `engine/lcm_audio_impl.c`, `tests/engine/tinytest.h`, `tests/engine/test_looptags.c`, `tests/fixtures/gen_wav.c`, `tests/fixtures/make_fixtures.sh`, fixtures
+- Create: `engine/lcm_util.h`, `engine/lcm_util.c`, `engine/lcm_looptags.h`, `engine/lcm_looptags.c`, `engine/lcm_audio_impl.c`, `tests/engine/tinytest.h`, `tests/engine/test_looptags.c`, `tests/fixtures/gen_wav.c`, `tests/fixtures/make_ogg.c`, `tests/fixtures/make_fixtures.sh`, fixtures
 - Modify: `CMakeLists.txt` (append)
 
 **Interfaces:**
@@ -268,31 +268,119 @@ int main(int argc, char **argv) {
 }
 ```
 
-- [ ] **Step 2: Write `tests/fixtures/make_fixtures.sh`**
+- [ ] **Step 2: Write the fixture encoder `tests/fixtures/make_ogg.c`**
+
+```c
+/* make_ogg: encodes a mono 16-bit WAV written by gen_wav (canonical 44-byte header) to Ogg Vorbis,
+ * adding Vorbis comments given as KEY=VALUE arguments. Test-fixture tool only; never shipped.
+ *   make_ogg in.wav out.ogg [KEY=VALUE ...] */
+#include <stdio.h>
+#include <stdlib.h>
+#include <vorbis/vorbisenc.h>
+
+static unsigned le32(const unsigned char *b) { return b[0] | b[1] << 8 | b[2] << 16 | (unsigned)b[3] << 24; }
+
+static void write_page(FILE *out, const ogg_page *og) {
+    fwrite(og->header, 1, (size_t)og->header_len, out);
+    fwrite(og->body, 1, (size_t)og->body_len, out);
+}
+
+int main(int argc, char **argv) {
+    if (argc < 3) { fprintf(stderr, "usage: make_ogg in.wav out.ogg [KEY=VALUE ...]\n"); return 2; }
+    FILE *in = fopen(argv[1], "rb");
+    if (!in) { perror(argv[1]); return 1; }
+    unsigned char hdr[44];
+    if (fread(hdr, 1, 44, in) != 44) { fprintf(stderr, "short header\n"); return 1; }
+    unsigned rate = le32(hdr + 24), frames = le32(hdr + 40) / 2;
+    FILE *out = fopen(argv[2], "wb");
+    if (!out) { perror(argv[2]); return 1; }
+
+    vorbis_info vi;
+    vorbis_info_init(&vi);
+    if (vorbis_encode_init_vbr(&vi, 1, (long)rate, 0.2f) != 0) { fprintf(stderr, "encoder init failed\n"); return 1; }
+    vorbis_comment vc;
+    vorbis_comment_init(&vc);
+    for (int i = 3; i < argc; ++i) vorbis_comment_add(&vc, argv[i]);
+
+    vorbis_dsp_state vd;
+    vorbis_block vb;
+    ogg_stream_state os;
+    ogg_page og;
+    ogg_packet h, hc, hcode, op;
+    vorbis_analysis_init(&vd, &vi);
+    vorbis_block_init(&vd, &vb);
+    ogg_stream_init(&os, 20261213);
+    vorbis_analysis_headerout(&vd, &vc, &h, &hc, &hcode);
+    ogg_stream_packetin(&os, &h);
+    ogg_stream_packetin(&os, &hc);
+    ogg_stream_packetin(&os, &hcode);
+    while (ogg_stream_flush(&os, &og)) write_page(out, &og);
+
+    unsigned done = 0;
+    int eos = 0;
+    while (!eos) {
+        unsigned n = frames - done > 1024 ? 1024 : frames - done;
+        if (n == 0) {
+            vorbis_analysis_wrote(&vd, 0);
+        } else {
+            float **buf = vorbis_analysis_buffer(&vd, (int)n);
+            for (unsigned i = 0; i < n; ++i) {
+                unsigned char b[2];
+                if (fread(b, 1, 2, in) != 2) b[0] = b[1] = 0;
+                buf[0][i] = (float)(short)(b[0] | b[1] << 8) / 32768.0f;
+            }
+            vorbis_analysis_wrote(&vd, (int)n);
+            done += n;
+        }
+        while (vorbis_analysis_blockout(&vd, &vb) == 1) {
+            vorbis_analysis(&vb, NULL);
+            vorbis_bitrate_addblock(&vb);
+            while (vorbis_bitrate_flushpacket(&vd, &op)) {
+                ogg_stream_packetin(&os, &op);
+                while (!eos && ogg_stream_pageout(&os, &og)) {
+                    write_page(out, &og);
+                    if (ogg_page_eos(&og)) eos = 1;
+                }
+            }
+        }
+    }
+    ogg_stream_clear(&os);
+    vorbis_block_clear(&vb);
+    vorbis_dsp_clear(&vd);
+    vorbis_comment_clear(&vc);
+    vorbis_info_clear(&vi);
+    fclose(out);
+    fclose(in);
+    return 0;
+}
+```
+
+- [ ] **Step 2b: Write `tests/fixtures/make_fixtures.sh`**
 
 ```sh
 #!/bin/sh
-# Regenerates tests/fixtures/*.wav|*.ogg. Needs MSYS2 MINGW64 gcc + oggenc (mingw-w64-x86_64-vorbis-tools).
+# Regenerates tests/fixtures/*.wav|*.ogg. Needs MSYS2 MINGW64 gcc + mingw-w64-x86_64-libvorbis.
 set -e
 export PATH="/c/msys64/mingw64/bin:$PATH"
 cd "$(dirname "$0")"
 gcc -O2 -o gen_wav.exe gen_wav.c -lm
+gcc -O2 -o make_ogg.exe make_ogg.c -lvorbisenc -lvorbis -logg -lm
 ./gen_wav.exe ramp ramp_48k.wav 48000 20000
 ./gen_wav.exe tone tone_44k.wav 44100 88200 440
-oggenc -Q -q 2 -o untagged.ogg tone_44k.wav
-oggenc -Q -q 2 -c LOOPSTART=22050 -c LOOPLENGTH=44100 -o tagged_start_len.ogg tone_44k.wav
-oggenc -Q -q 2 -c LOOPSTART=1000 -c LOOPEND=50000 -o tagged_start_end.ogg tone_44k.wav
-oggenc -Q -q 2 -c loopstart=500 -c looplength=1000 -o tagged_lowercase.ogg tone_44k.wav
-oggenc -Q -q 2 -c LOOPSTART=abc -o tagged_bad.ogg tone_44k.wav
-oggenc -Q -q 2 -c LOOPSTART=10 -c LOOPEND=999999999 -o tagged_out_of_range.ogg tone_44k.wav
-rm -f gen_wav.exe tone_44k.wav
+./make_ogg.exe tone_44k.wav untagged.ogg
+./make_ogg.exe tone_44k.wav tagged_start_len.ogg LOOPSTART=22050 LOOPLENGTH=44100
+./make_ogg.exe tone_44k.wav tagged_start_end.ogg LOOPSTART=1000 LOOPEND=50000
+./make_ogg.exe tone_44k.wav tagged_lowercase.ogg loopstart=500 looplength=1000
+./make_ogg.exe tone_44k.wav tagged_bad.ogg LOOPSTART=abc
+./make_ogg.exe tone_44k.wav tagged_out_of_range.ogg LOOPSTART=10 LOOPEND=999999999
+rm -f gen_wav.exe make_ogg.exe tone_44k.wav
 ls -la *.wav *.ogg
 ```
 
 - [ ] **Step 3: Generate the fixtures**
 
 Run: `sh tests/fixtures/make_fixtures.sh`
-Expected: 7 files are listed, each under 200 KB. If `oggenc: command not found`, stop and ask the user to install the prerequisites.
+Expected: 7 files are listed, each under 200 KB. If `vorbis/vorbisenc.h` is not found, stop and ask the user to install the prerequisites.
 
 - [ ] **Step 4: Write `tests/engine/tinytest.h`**
 
@@ -596,7 +684,7 @@ void lcm_ogg_probe(const char *path, lcm_ogg_info *o) {
 - [ ] **Step 13: Build and run the test**
 
 Run: `cmake --build build --target test_looptags && ctest --test-dir build -R engine.looptags --output-on-failure`
-Expected: PASS with `16 checks, 0 failed`. If a length check fails because oggenc wrote a different frame count, print `i.length_frames` and investigate before changing any expectation. The fixtures must be exactly 88200 frames.
+Expected: PASS with `16 checks, 0 failed`. If a length check fails because the encoder wrote a different frame count, print `i.length_frames` and investigate before changing any expectation. The fixtures must be exactly 88200 frames.
 
 - [ ] **Step 14: Commit**
 
@@ -1676,7 +1764,7 @@ Covered by the GCC Runtime Library Exception, which allows use in software under
 - [ ] **Step 5: Run the build to verify it fails**
 
 Run: `cmake -S . -B build -G Ninja`
-Expected: FAIL, because CMake cannot find `lua/lcm_lua.c`. Also check the configure output: it must **not** print "System Lua 5.4 not found". If it does, confirm that `pacman -S mingw-w64-x86_64-lua` was installed before continuing.
+Expected: FAIL, because CMake cannot find `lua/lcm_lua.c`. Also check the configure output: it must **not** print "System Lua 5.4 not found". If it does, run `ls /c/msys64/mingw64/include/lua5.4 /c/msys64/mingw64/bin | grep -i lua` and point the `find_path` / `find_library` / `find_program` hints at the `lua54` package's actual file names. The headers must be 5.4: the CMake check rejects 5.5's `LUA_VERSION_NUM 505`.
 
 - [ ] **Step 6: Write `lua/lcm_lua.c`**
 
@@ -2359,7 +2447,7 @@ After an emulator update, run `mgba/selftest/test_dualvm.lua` (mGBA) or the quic
 
 ## Rebuilding for a new emulator Lua
 
-Prerequisites: MSYS2 with `mingw-w64-x86_64-gcc`, `-cmake`, `-ninja`, `-lua` and `-vorbis-tools`.
+Prerequisites: MSYS2 with `mingw-w64-x86_64-gcc`, `-cmake`, `-ninja`, `-lua54` and `-libvorbis`.
 
 1. **Find the emulator's Lua.** Run `grep -aoE "Lua 5\.[0-9]\.[0-9]+" <emulator exe or lua dll>`.
    - **Static Lua with no exports** (like mGBA): `objdump -p mGBA.exe | grep -c lua_` prints 0.
