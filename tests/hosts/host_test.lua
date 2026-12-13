@@ -5,6 +5,12 @@ local is_bizhawk = (client ~= nil and emu ~= nil and emu.frameadvance ~= nil)
 
 local src = debug.getinfo(1, "S").source:gsub("^@", "")
 local dir = src:match("^(.*)[/\\][^/\\]*$") or "."
+-- BizHawk calls SetDllDirectory(<BizHawk>\dll), which drops the current directory from the DLL
+-- search path: LoadLibrary("./luacousma.dll") then fails with ERROR_MOD_NOT_FOUND even though the
+-- file exists. Its debug.getinfo source carries no directory, so the runner passes the absolute
+-- stage directory in LCM_HOST_DIR; package.cpath must hold an absolute path there.
+local envdir = os.getenv("LCM_HOST_DIR")
+if envdir and envdir ~= "" then dir = envdir end
 package.cpath = dir .. "/?.dll;" .. package.cpath
 
 local out = io.open(dir .. "/host_result.txt", "w")
