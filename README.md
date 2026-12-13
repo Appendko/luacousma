@@ -14,9 +14,9 @@ It was built so that **emulator Lua scripts** (mGBA, BizHawk) can silence a game
 | BizHawk 2.11.1 (Windows) | `bizhawk/luacousma.dll` | in any folder, and add that folder's **absolute** path to `package.cpath` (see Paths below); BizHawk can't load a module through a relative path |
 | Plain Lua 5.4 (MSYS2) | `generic/luacousma.dll` | anywhere on `LUA_CPATH` |
 
-The variants are **not interchangeable**:
-- The mGBA build contains its own copy of Lua 5.4.7, because mGBA doesn't expose its Lua to modules.
-- The BizHawk build uses BizHawk's `lua54.dll`.
+Use the variant made for your host:
+- The mGBA build contains its own copy of Lua 5.4.7, because mGBA doesn't expose its Lua to modules. The other two variants don't load in mGBA (there is no `lua54.dll`), and the mGBA build must not be used anywhere else.
+- The BizHawk build uses BizHawk's `lua54.dll`. The generic build also works in BizHawk 2.11.1 (tested), because it binds to the `lua54.dll` BizHawk has already loaded, but it reports the wrong Lua version in `lcm.version()` and isn't checked against BizHawk's DLL; use the BizHawk build.
 
 ## Quick start
 
@@ -96,6 +96,8 @@ To add tags without re-encoding, use `vorbiscomment -a -t LOOPSTART=123456 -t LO
 | mGBA | 0.11 dev build 9227 (55a55b1) | 5.4.7, static, no exports | mgba | 2026-12-13 | ALL PASSED, 13 checks (automated host test) |
 | mGBA | 0.10.5 | 5.4.7, static, no exports | mgba | 2026-12-13 | ALL PASSED, 13 checks (manual host test) |
 | BizHawk | 2.11.1 | 5.4.4, `dll/lua54.dll` | bizhawk | 2026-12-13 | ALL PASSED, 13 checks (automated host test) |
+| BizHawk | 2.11.1 | 5.4.4, `dll/lua54.dll` | generic | 2026-12-13 | ALL PASSED, 13 checks (works, not recommended: see Install) |
+| mGBA | 0.11 dev build 9227 (55a55b1) | 5.4.7, static, no exports | generic | 2026-12-13 | does not load (no `lua54.dll`), error is catchable |
 | BizHawk | 2.9+ (Lua 5.4) | 5.4.x `lua54.dll` | bizhawk | – | expected to work, untested |
 
 After an emulator update, run `mgba/selftest/test_dualvm.lua` (mGBA) or the quick-start script, and check that `lcm.version()` matches the emulator's Lua.
