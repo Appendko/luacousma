@@ -1,0 +1,8 @@
+build/
+dist/
+*.gba
+*.gb
+*.gbc
+*.sav
+*.ss[0-9]
+tests/hosts/*_result.txt
