@@ -23,8 +23,9 @@ if msg then print("warning: " .. msg) end
 print(lcm.version(), "playing", track, "loop points:", music:loop_points())
 
 if client ~= nil and emu ~= nil and emu.frameadvance ~= nil then
-  -- BizHawk closes the script's Lua state when the script returns, which stops the music.
-  -- Keep the script alive with a frame loop.
+  -- Stop the music when the script is stopped, and keep the script alive with a frame loop.
+  -- (BizHawk scripts share one Lua state, so stop_all() may also silence other scripts using Luacousma.)
+  if event and event.onexit then event.onexit(function() lcm.stop_all() end) end
   while true do emu.frameadvance() end
 elseif not (emu or callbacks) then
   -- In plain Lua the script would end (and the music stop) immediately; wait for Enter.

@@ -73,7 +73,7 @@ function(lcm_add_module target variant)
     C_VISIBILITY_PRESET hidden)
   target_compile_definitions(${target} PRIVATE LCM_VARIANT="${variant}")
   target_link_libraries(${target} PRIVATE lcm_engine)
-  target_link_options(${target} PRIVATE -static-libgcc)
+  target_link_options(${target} PRIVATE -static-libgcc $<$<CONFIG:Release,MinSizeRel>:-s>)
   add_custom_command(TARGET ${target} POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
             ${PROJECT_SOURCE_DIR}/THIRD_PARTY_NOTICES.md ${LCM_DIST_DIR}/${variant}/THIRD_PARTY_NOTICES.md)
@@ -156,10 +156,16 @@ set_target_properties(lcm_selftest_dualvm PROPERTIES
   OUTPUT_NAME dualvm PREFIX ""
   RUNTIME_OUTPUT_DIRECTORY ${LCM_DIST_DIR}/mgba/selftest)
 target_link_libraries(lcm_selftest_dualvm PRIVATE lua547_core)
-target_link_options(lcm_selftest_dualvm PRIVATE -static-libgcc)
+target_link_options(lcm_selftest_dualvm PRIVATE -static-libgcc $<$<CONFIG:Release,MinSizeRel>:-s>)
 configure_file(tests/selftest/test_dualvm.lua ${LCM_DIST_DIR}/mgba/selftest/test_dualvm.lua COPYONLY)
 configure_file(THIRD_PARTY_NOTICES.md ${LCM_DIST_DIR}/mgba/selftest/THIRD_PARTY_NOTICES.md COPYONLY)
 if(LCM_BUILD_TESTS)
-  add_test(NAME selftest.dualvm COMMAND lua_static ${LCM_DIST_DIR}/mgba/selftest/test_dualvm.lua)
+  # Run from a copy outside dist/: the script writes dualvm_result.txt next to itself, and that must not
+  # end up in the shipped folder.
+  set(LCM_SELFTEST_RUN_DIR ${CMAKE_BINARY_DIR}/selftest_run)
+  configure_file(tests/selftest/test_dualvm.lua ${LCM_SELFTEST_RUN_DIR}/test_dualvm.lua COPYONLY)
+  add_custom_command(TARGET lcm_selftest_dualvm POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:lcm_selftest_dualvm> ${LCM_SELFTEST_RUN_DIR}/dualvm.dll)
+  add_test(NAME selftest.dualvm COMMAND lua_static ${LCM_SELFTEST_RUN_DIR}/test_dualvm.lua)
   set_tests_properties(selftest.dualvm PROPERTIES PASS_REGULAR_EXPRESSION "ALL PASSED" FAIL_REGULAR_EXPRESSION "FAIL")
 endif()

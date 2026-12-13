@@ -20,6 +20,8 @@ check("open needs a table", not pcall(lcm.open, 5))
 check("play needs a path", not pcall(lcm.play))
 check("negative loop_start raises", not pcall(lcm.play, f("ramp_48k.wav"), { loop = true, loop_start = -1 }))
 check("non-number volume raises", not pcall(lcm.play, f("ramp_48k.wav"), { volume = "loud" }))
+check("loop = 1 raises", not pcall(lcm.play, f("ramp_48k.wav"), { loop = 1 }))
+check("loop = 'false' raises", not pcall(lcm.play, f("ramp_48k.wav"), { loop = "false" }))
 check("_pump before open raises", not pcall(lcm._pump, 10))
 
 check("open nodevice", lcm.open { backend = "nodevice", sample_rate = 48000, max_sounds = 4 } == true)

@@ -57,5 +57,6 @@ uint32_t lcm_live_count(void);
 int     lcm_engine_read(float *out, uint64_t frames, uint64_t *read);  /* interleaved, engine channels */
 int64_t lcm_engine_pump(uint64_t frames, float *peak);                 /* reads+discards, 1 ms pauses */
 uint32_t lcm_engine_channels(void);
+int     lcm_engine_mark_at_end(lcm_handle h);   /* simulates miniaudio having just reached the end (callback pending) */
 
 #endif

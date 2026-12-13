@@ -32,6 +32,9 @@ int main(int argc, char **argv) {
     lcm_ogg_probe(fx(dir, "tagged_lowercase.ogg"), &i);
     CHECK(i.has_loop_start && i.loop_start == 500 && i.has_loop_end && i.loop_end == 1500);
 
+    lcm_ogg_probe(fx(dir, "tagged_bad_start_valid_end.ogg"), &i);
+    CHECK(i.ok && !i.has_loop_start && i.has_loop_end && i.loop_end == 50000 && strstr(i.warning, "LOOPSTART") != NULL);
+
     lcm_ogg_probe(fx(dir, "tagged_bad.ogg"), &i);
     CHECK(i.ok && !i.has_loop_start && strstr(i.warning, "LOOPSTART") != NULL);
 

@@ -117,7 +117,10 @@ static int l_play(lua_State *L) {
         lua_Integer v;
         luaL_checktype(L, 2, LUA_TTABLE);
         lua_getfield(L, 2, "loop");
-        o.loop = lua_toboolean(L, -1);
+        if (!lua_isnil(L, -1)) {
+            if (lua_type(L, -1) != LUA_TBOOLEAN) return luaL_error(L, "luacousma: 'loop' must be a boolean");
+            o.loop = lua_toboolean(L, -1);
+        }
         lua_pop(L, 1);
         if (opt_int(L, 2, "loop_start", 0, LUA_MAXINTEGER, &v)) { o.has_loop_start = 1; o.loop_start = (uint64_t)v; }
         if (opt_int(L, 2, "loop_end", 0, LUA_MAXINTEGER, &v)) { o.has_loop_end = 1; o.loop_end = (uint64_t)v; }

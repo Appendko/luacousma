@@ -10,7 +10,7 @@ It was built so that **emulator Lua scripts** (mGBA, BizHawk) can silence a game
 
 | Host | Use | Put `luacousma.dll` |
 |---|---|---|
-| mGBA 0.10.5+ (Windows) | `mgba/luacousma.dll` | next to your script (mGBA's `require` searches the script's folder) |
+| mGBA 0.10.5+ (0.10.5 expected to work; tested on 0.11 dev) (Windows) | `mgba/luacousma.dll` | next to your script (mGBA's `require` searches the script's folder) |
 | BizHawk 2.11.1 (Windows) | `bizhawk/luacousma.dll` | in any folder, and add that folder's **absolute** path to `package.cpath` (see Paths below); BizHawk can't load a module through a relative path |
 | Plain Lua 5.4 (MSYS2) | `generic/luacousma.dll` | anywhere on `LUA_CPATH` |
 
@@ -31,13 +31,14 @@ if not bgm then print("cannot play: " .. warning) end
 -- later
 -- bgm:stop()
 
--- BizHawk: the script must keep running, or the music stops when the script ends.
+-- BizHawk: stop the music when the script is stopped, and keep the script running.
 if client ~= nil and emu ~= nil and emu.frameadvance ~= nil then
+  if event and event.onexit then event.onexit(function() lcm.stop_all() end) end
   while true do emu.frameadvance() end
 end
 ```
 
-In BizHawk the script must keep running (a frame loop) or the music stops when the script ends; in mGBA, music keeps playing until the script is reset or unloaded, or `lcm.close()` is called.
+In BizHawk, register `event.onexit(function() lcm.stop_all() end)` (BizHawk runs it when the script is stopped) and keep a frame loop running. BizHawk currently appears to run all scripts in the Lua console in one shared Lua state, so Luacousma (its device and sound list) is shared by every script that uses it there: `lcm.stop_all()` and `lcm.close()` may affect other scripts' sounds, and a script that ends may not stop its own music by itself. How BizHawk behaves when a script is stopped has not been verified by a manual run yet. In mGBA, music keeps playing until the script is reset or unloaded, or `lcm.close()` is called.
 
 See `examples/play_music.lua` for a complete script.
 
@@ -65,10 +66,10 @@ sound:loop_points()    -- loop_start, loop_end in frames (nil, nil if not loopin
 ```
 
 **Rules:**
-- **Errors:** wrong argument types raise a Lua error. Runtime problems (no device, missing file, too many sounds) return `nil, message`. For loop points, a wrong argument type (a non-integer or negative `loop_start`/`loop_end`, a non-number `volume`) raises a Lua error, while a well-typed but invalid range (e.g. `loop_start >= loop_end`, or beyond the file's length) returns `nil, message`.
+- **Errors:** wrong argument types raise a Lua error. Runtime problems (no device, missing file, too many sounds) return `nil, message`. For loop points, a wrong argument type (a non-boolean `loop`, a non-integer or negative `loop_start`/`loop_end`, a non-number `volume`) raises a Lua error, while a well-typed but invalid range (e.g. `loop_start >= loop_end`, or beyond the file's length) returns `nil, message`.
 - **Volume:** a linear factor, clamped to 0-4.
 - **`max_sounds`:** a hard cap on sounds playing **at the same time** (1-65535, default 256). Finished sounds free their slot. The first script to open the device decides the value.
-- **Garbage collection:** a sound keeps playing if you drop its object (fire and forget). Closing or reloading the script stops all of its sounds. In BizHawk, a script that ends (returns without a frame loop) is closed, which stops its music; in mGBA the music keeps playing until the script is reset or unloaded or `lcm.close()` is called.
+- **Garbage collection:** a sound keeps playing if you drop its object (fire and forget). In mGBA, closing or reloading the script stops all of its sounds, and the music keeps playing until the script is reset or unloaded or `lcm.close()` is called. In BizHawk the sounds belong to the Lua state shared by the console's scripts, so stop them explicitly (see the BizHawk note under the quick start) rather than relying on the script ending.
 - **`backend = "null"`:** runs without a sound card (for tests). `"nodevice"` and the `_pump`/`_live` functions are internal test hooks.
 
 **Notes:**
@@ -121,7 +122,7 @@ Prerequisites: MSYS2 with `mingw-w64-x86_64-gcc`, `-cmake`, `-ninja`, `-lua54` a
 
 6. Add a row to **Tested versions**.
 
-If an emulator moves to Lua 5.5, the module refuses to load with a clear message. The binding needs a review of API changes before it can support 5.5.
+If an emulator moves to Lua 5.5, this build will need a rebuild against the new Lua: the bizhawk and generic variants will fail to load (there is no `lua54.dll` to bind to), and the mgba variant's embedded Lua 5.4.7 may crash on a 5.5 state before any check can run. The binding also needs a review of API changes before it can support 5.5. Follow the steps in this section to rebuild.
 
 ## Building
 

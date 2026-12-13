@@ -1,6 +1,9 @@
 /* lcm_engine.c - process-wide audio engine for Luacousma (no Lua dependency).
- * Locking: one spinlock guards G (slots, refcount). The audio thread never takes it;
- * it only sets lcm_slot.finished through the end callback.
+ * Locking: one spinlock guards mutation of G's slot table, G.live and the slot fields, and every
+ * handle-based call (play/stop/pause/resume/get_ and set_volume/stop_owner/live_count). The audio thread
+ * never takes it; it only sets lcm_slot.finished through the end callback. refcount, max_sounds,
+ * sample_rate, channels and the master volume getters read without the lock: they are plain
+ * script-thread reads, not safe against a concurrent acquire/release from another thread.
  *
  * Each sound is an ma_decoder (file read incrementally on the audio thread, at the file's own
  * sample rate) wrapped by ma_sound_init_from_data_source; the sound's resampler converts to the
@@ -226,18 +229,21 @@ int lcm_play(const char *path, const lcm_play_opts *o, lcm_handle *out,
     if (d.loop) {
         int tag_has_s = 0, tag_has_e = 0;
         uint64_t tag_s = 0, tag_e = 0;
-        if (ogg.ok && (ogg.has_loop_start || ogg.has_loop_end)) {
+        int args_both = d.has_loop_start && d.has_loop_end;   /* the tags cannot matter then: no tag warnings */
+        if (ogg.warning[0]) {
+            /* a malformed tag voids all tag loop points, so a half-valid set never applies */
+            if (!args_both) lcm_errf(warn, warnsz, "%s; looping whole file", ogg.warning);
+        } else if (ogg.ok && (ogg.has_loop_start || ogg.has_loop_end)) {
             uint64_t s0 = ogg.has_loop_start ? ogg.loop_start : 0;
             uint64_t e0 = ogg.has_loop_end ? ogg.loop_end : len;
             if (valid_range(s0, e0, len)) {
                 tag_has_s = ogg.has_loop_start; tag_s = s0;
                 tag_has_e = ogg.has_loop_end;   tag_e = e0;
-            } else {
+            } else if (!args_both) {
                 lcm_errf(warn, warnsz, "ignored loop tags (start %llu, end %llu; length %llu frames); looping whole file",
                          (unsigned long long)s0, (unsigned long long)e0, (unsigned long long)len);
             }
         }
-        if (ogg.warning[0] && warn && warnsz && !warn[0]) lcm_errf(warn, warnsz, "%s; looping whole file", ogg.warning);
         ls = d.has_loop_start ? d.loop_start : (tag_has_s ? tag_s : 0);
         le = d.has_loop_end ? d.loop_end : (tag_has_e ? tag_e : len);
         if ((d.has_loop_start || d.has_loop_end) && !valid_range(ls, le, len)) {
@@ -301,7 +307,12 @@ void lcm_pause(lcm_handle h) {
     LOCK();
     reap_locked();
     lcm_slot *s = get_locked(h);
-    if (s && !s->paused) { ma_sound_stop(&s->v->snd); s->paused = 1; }
+    if (s && !s->paused) {
+        /* miniaudio sets at-end while processing but fires the end callback on the next step while
+         * started; stopping now would swallow it and leave a paused sound that restarts from 0. */
+        if (ma_sound_at_end(&s->v->snd)) { ma_sound_stop(&s->v->snd); atomic_store(&s->finished, 1); reap_locked(); }
+        else { ma_sound_stop(&s->v->snd); s->paused = 1; }
+    }
     UNLOCK();
 }
 
@@ -434,4 +445,13 @@ int64_t lcm_engine_pump(uint64_t frames, float *peak) {
     }
     if (peak) *peak = pk;
     return (int64_t)total;
+}
+
+int lcm_engine_mark_at_end(lcm_handle h) {
+    if (G.refcount == 0 || G.backend != LCM_BACKEND_NODEVICE) return -1;
+    LOCK();
+    lcm_slot *s = get_locked(h);
+    if (s) s->v->snd.atEnd = MA_TRUE;
+    UNLOCK();
+    return s ? 0 : -1;
 }

@@ -244,6 +244,30 @@ int main(int argc, char **argv) {
     CHECK(lcm_get_loop_points(h, &ls, &le) && ls == 0 && le == 88200);
     lcm_stop(h);
 
+    /* 13b. malformed LOOPSTART with a valid LOOPEND: the tags are ignored as a whole (whole-file loop) */
+    o = opts(1);
+    CHECK(lcm_play(fx(dir, "tagged_bad_start_valid_end.ogg"), &o, &h, err, sizeof err, warn, sizeof warn) == 0);
+    CHECK(strstr(warn, "LOOPSTART") != NULL);
+    CHECK(lcm_get_loop_points(h, &ls, &le) && ls == 0 && le == 88200);
+    lcm_stop(h);
+    /* ... and with both loop arguments given, the tag warning (which claims whole-file looping) is not emitted */
+    o = opts(1); o.has_loop_start = 1; o.loop_start = 100; o.has_loop_end = 1; o.loop_end = 2000;
+    CHECK(lcm_play(fx(dir, "tagged_bad_start_valid_end.ogg"), &o, &h, err, sizeof err, warn, sizeof warn) == 0);
+    CHECK(warn[0] == 0);
+    CHECK(lcm_get_loop_points(h, &ls, &le) && ls == 100 && le == 2000);
+    lcm_stop(h);
+
+    /* 13c. pausing in the window where miniaudio has reached the end but the end callback has not fired
+     * yet must not leave a PAUSED zombie that replays from frame 0 on resume */
+    o = opts(0);
+    CHECK(lcm_play(fx(dir, "ramp_48k.wav"), &o, &h, err, sizeof err, warn, sizeof warn) == 0);
+    read_idx(1000);
+    CHECK(lcm_engine_mark_at_end(h) == 0);
+    lcm_pause(h);
+    CHECK(lcm_get_state(h) == LCM_STOPPED && lcm_live_count() == 0);
+    lcm_resume(h);
+    CHECK(lcm_get_state(h) == LCM_STOPPED && lcm_live_count() == 0);
+
     /* 14. tags do not imply looping */
     o = opts(0);
     CHECK(lcm_play(fx(dir, "tagged_start_len.ogg"), &o, &h, err, sizeof err, warn, sizeof warn) == 0);
