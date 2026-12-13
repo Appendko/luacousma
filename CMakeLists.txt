@@ -6,6 +6,13 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(LCM_DIST_DIR ${CMAKE_BINARY_DIR}/dist)
 
+# Keep the build machine's folders out of the binaries (assert messages embed __FILE__).
+add_compile_options(-ffile-prefix-map=${CMAKE_SOURCE_DIR}/=)
+
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
 option(LCM_BUILD_TESTS   "Build tests" ON)
 option(LCM_BUILD_BIZHAWK "Build the BizHawk variant (imports from BizHawk's lua54.dll)" ON)
 option(LCM_BUILD_GENERIC "Build the generic variant (links system Lua 5.4)" ON)
