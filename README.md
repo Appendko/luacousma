@@ -10,7 +10,7 @@ It was built so that **emulator Lua scripts** (mGBA, BizHawk) can silence a game
 
 | Host | Use | Put `luacousma.dll` |
 |---|---|---|
-| mGBA 0.10.5+ (0.10.5 expected to work; tested on 0.11 dev) (Windows) | `mgba/luacousma.dll` | next to your script (mGBA's `require` searches the script's folder) |
+| mGBA 0.10.5+ (Windows) | `mgba/luacousma.dll` | next to your script (mGBA's `require` searches the script's folder) |
 | BizHawk 2.11.1 (Windows) | `bizhawk/luacousma.dll` | in any folder, and add that folder's **absolute** path to `package.cpath` (see Paths below); BizHawk can't load a module through a relative path |
 | Plain Lua 5.4 (MSYS2) | `generic/luacousma.dll` | anywhere on `LUA_CPATH` |
 
@@ -70,6 +70,7 @@ sound:loop_points()    -- loop_start, loop_end in frames (nil, nil if not loopin
 - **Volume:** a linear factor, clamped to 0-4.
 - **`max_sounds`:** a hard cap on sounds playing **at the same time** (1-65535, default 256). Finished sounds free their slot. The first script to open the device decides the value.
 - **Garbage collection:** a sound keeps playing if you drop its object (fire and forget). In mGBA, closing or reloading the script stops all of its sounds, and the music keeps playing until the script is reset or unloaded or `lcm.close()` is called. In BizHawk the sounds belong to the Lua state shared by the console's scripts, so stop them explicitly (see the BizHawk note under the quick start) rather than relying on the script ending.
+- **mGBA 0.10.x and coroutines:** mGBA 0.10.x rejects calls to its own API, including its `require`, from inside a Lua coroutine ("Function called from invalid context"); mGBA 0.11 allows them. Call `require` and mGBA functions (`console:log`, memory reads, ...) at the top level or in callbacks. Luacousma's own functions work anywhere, including inside coroutines.
 - **`backend = "null"`:** runs without a sound card (for tests). `"nodevice"` and the `_pump`/`_live` functions are internal test hooks.
 
 **Notes:**
@@ -93,7 +94,7 @@ To add tags without re-encoding, use `vorbiscomment -a -t LOOPSTART=123456 -t LO
 | Emulator | Version | Lua inside | Variant | Date | Result |
 |---|---|---|---|---|---|
 | mGBA | 0.11 dev build 9227 (55a55b1) | 5.4.7, static, no exports | mgba | 2026-12-13 | ALL PASSED, 13 checks (automated host test) |
-| mGBA | 0.10.5 | 5.4.7, static, no exports | mgba | – | pending (manual) |
+| mGBA | 0.10.5 | 5.4.7, static, no exports | mgba | 2026-12-13 | ALL PASSED, 13 checks (manual host test) |
 | BizHawk | 2.11.1 | 5.4.4, `dll/lua54.dll` | bizhawk | 2026-12-13 | ALL PASSED, 13 checks (automated host test) |
 | BizHawk | 2.9+ (Lua 5.4) | 5.4.x `lua54.dll` | bizhawk | – | expected to work, untested |
 

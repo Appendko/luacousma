@@ -14,9 +14,18 @@ if envdir and envdir ~= "" then dir = envdir end
 package.cpath = dir .. "/?.dll;" .. package.cpath
 
 local out = io.open(dir .. "/host_result.txt", "w")
+-- mGBA 0.10.x rejects calls into its own API (console:log etc.) from a coroutine
+-- ("Function called from invalid context"), so in mGBA lines are queued here and
+-- printed by flush_console() from the frame callback. Luacousma's own functions
+-- are fine inside coroutines.
+local pending = {}
 local function log(s)
-  if is_mgba then console:log(s) else print(s) end
+  if is_mgba then pending[#pending + 1] = s else print(s) end
   if out then out:write(s, "\n"); out:flush() end
+end
+local function flush_console()
+  for i = 1, #pending do console:log(pending[i]) end
+  pending = {}
 end
 
 local fails = 0
@@ -26,9 +35,12 @@ local function check(name, cond, extra)
 end
 local function wait(frames) coroutine.yield(frames) end
 
+-- require must run outside the coroutine: mGBA 0.10.x implements require itself
+-- and rejects it from a coroutine like the rest of its API.
+local okreq, lcm = pcall(require, "luacousma")
+
 local function run()
   log("script dir: " .. dir)
-  local okreq, lcm = pcall(require, "luacousma")
   if not okreq then fails = fails + 1; log("FAIL require: " .. tostring(lcm)); return end
   log("host: " .. (is_mgba and "mGBA" or "BizHawk") .. " | " .. lcm.version())
 
@@ -98,6 +110,7 @@ elseif is_mgba then
   id = callbacks:add("frame", function()
     if remaining > 0 then remaining = remaining - 1; return end
     local n = step()
+    flush_console()
     if n then remaining = n else callbacks:remove(id) end
   end)
 else
