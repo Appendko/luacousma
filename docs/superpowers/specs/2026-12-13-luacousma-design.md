@@ -68,7 +68,7 @@ luacousma/
 ```lua
 local lcm = require("luacousma")
 
-lcm.open{ sample_rate = 48000, backend = "default" }   -- both fields optional
+lcm.open{ sample_rate = 48000, backend = "default", max_sounds = 256 }   -- all fields optional
 lcm.close()
 lcm.set_volume(v)      -- master volume
 lcm.get_volume()
@@ -111,7 +111,7 @@ s:loop_points() -- loop_start, loop_end in frames as applied (nil, nil if not lo
 - **Volume:** a linear factor, clamped to `[0, 4]`. The master volume is process-wide, because the engine is shared by all states.
 - **Sound lifetime:** a sound keeps playing when its Lua object is garbage-collected (fire-and-forget works). It ends on `stop`, `stop_all`, `close`, natural end (when not looping), or closing of its owning state.
 - **Stale objects:** a userdata stores `(id, generation)`. Once the sound has ended and its slot is reused, the old object reports `state() == "stopped"`. Its `position` and `length` return `nil`, and its setters are no-ops.
-- **Limit:** at most 256 live sounds per process. `play` beyond that returns `nil, "too many sounds"`.
+- **Limit:** a safety cap on **simultaneously live** sounds per process, to catch runaway scripts (e.g. `play()` every frame without `stop()`). Default 256, set with `open{ max_sounds = N }` (1 ≤ N ≤ 65535, chosen by the first opener like the other `open` settings). Finished or stopped sounds free their slot, so the cap limits concurrency, not the number of files played over time. `play` beyond the cap returns `nil, "too many sounds (max_sounds = N)"`. The slot table is allocated at engine open with N entries, so it never reallocates while the audio thread runs.
 - **Paths:** UTF-8, converted to UTF-16 on Windows (`ma_sound_init_from_file_w`, `_wfopen`). Relative paths resolve against the process working directory (the emulator's folder), not the script's. The README documents the idiom for building paths from the script's own folder.
 
 ## 5. Internals
@@ -166,7 +166,7 @@ Lua for the mGBA variant must match the emulator's Lua release exactly (currentl
    - stale-handle safety;
    - pause and resume keeping the position;
    - stop, play and stop_all stress while the audio thread runs;
-   - the 256-sound limit.
+   - the `max_sounds` limit (default and custom values).
 2. **Lua API tests:** run with `lua_static.exe` (an mGBA-like host, static Lua 5.4.7, no exports) loading the mgba variant, and with the generic variant. They cover every function and error path from §4.
 3. **Self-test (dual-VM suite):** shipped in `tests/selftest/`, run against the mgba variant.
 4. **mGBA automated:** `mGBA.exe --script tests/hosts/mgba_run.lua <ROM>` (0.11 dev build). The ROM comes from the local `ref/` folder and is never committed. The script writes a result file. The runner waits for the result, then terminates **only the mGBA process it started**. mGBA 0.10.5 is verified manually by the user through Tools → Scripting.
