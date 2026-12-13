@@ -1,0 +1,5 @@
+* text=auto
+*.sh text eol=lf
+*.dll binary
+*.wav binary
+*.ogg binary
