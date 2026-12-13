@@ -12,6 +12,8 @@
 
 ## Global Constraints
 
+> Paths such as `$LCM_REPO`, `$SPIKE_DIR`, `$BIZHAWK_DIR`, `$MGBA_DEV_EXE`, `$MGBA_0105_DIR`, `$TEST_ROM` and `$RMZ_PACKAGE_DIR` are placeholders for machine-specific locations. Define your own in `docs/local-paths.md`, which is git-ignored.
+
 - Module name `luacousma`; C entry point `luaopen_luacousma`; the only exported DLL symbol is `luaopen_luacousma`.
 - Display name "Luacousma" (never "LUA"); engine prefix `lcm_`.
 - Version string format: `luacousma 0.1.0 (Lua 5.4.x embedded|linked)`.

@@ -7,3 +7,4 @@ dist/
 *.ss[0-9]
 tests/hosts/*_result.txt
 .superpowers/
+docs/local-paths.md
