@@ -6,6 +6,7 @@ cd "$(dirname "$0")"
 gcc -O2 -o gen_wav.exe gen_wav.c -lm
 gcc -O2 -o make_ogg.exe make_ogg.c -lvorbisenc -lvorbis -logg -lm
 ./gen_wav.exe ramp ramp_48k.wav 48000 20000
+./gen_wav.exe ramp ramp_44k.wav 44100 20000
 ./gen_wav.exe tone tone_44k.wav 44100 88200 440
 ./make_ogg.exe tone_44k.wav untagged.ogg
 ./make_ogg.exe tone_44k.wav tagged_start_len.ogg LOOPSTART=22050 LOOPLENGTH=44100

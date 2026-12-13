@@ -1,6 +1,13 @@
 /* lcm_engine.c - process-wide audio engine for Luacousma (no Lua dependency).
  * Locking: one spinlock guards G (slots, refcount). The audio thread never takes it;
- * it only sets lcm_slot.finished through the end callback. */
+ * it only sets lcm_slot.finished through the end callback.
+ *
+ * Each sound is an ma_decoder (file read incrementally on the audio thread, at the file's own
+ * sample rate) wrapped by ma_sound_init_from_data_source; the sound's resampler converts to the
+ * engine rate. Loop points therefore live in file frames, and the loop wrap is a synchronous
+ * decoder seek inside ma_data_source_read_pcm_frames, so loops are gapless and sample-exact.
+ * (The resource manager's MA_SOUND_FLAG_STREAM seeks asynchronously on its job thread and returns
+ * MA_BUSY meanwhile, which leaves silent gaps at loop wraps.) */
 #include "lcm_engine.h"
 #include "lcm_looptags.h"
 #include "lcm_util.h"
@@ -11,15 +18,24 @@
 #include <string.h>
 
 typedef struct {
-    ma_sound *snd;            /* NULL = free slot */
+    ma_sound snd;             /* initialized from dec; uninit before dec */
+    ma_decoder dec;
+} lcm_voice;
+
+/* MP3 seeks without a seek table decode from the start of the file; with one they decode at most
+ * one seek interval. Other decoders ignore this. */
+#define LCM_MP3_SEEK_POINTS 1024u
+
+typedef struct {
+    lcm_voice *v;             /* NULL = free slot */
     uint32_t gen;             /* equals lcm_handle.gen while this slot holds that sound */
     const void *owner;
     atomic_int finished;      /* set by the end callback (audio thread) or by stop */
     int paused;
     int looping;
     uint64_t loop_start, loop_end;
-    uint32_t file_rate;
-    uint64_t length;          /* frames; 0 = unknown */
+    uint32_t file_rate;       /* the file's own sample rate */
+    uint64_t length;          /* file frames; 0 = unknown */
     float volume;
 } lcm_slot;
 
@@ -57,9 +73,10 @@ static void on_end(void *ud, ma_sound *s) {
 }
 
 static void free_slot_locked(lcm_slot *s) {
-    ma_sound_uninit(s->snd);
-    free(s->snd);
-    s->snd = NULL;
+    ma_sound_uninit(&s->v->snd);       /* detaches from the graph; the audio thread no longer reads dec */
+    ma_decoder_uninit(&s->v->dec);
+    free(s->v);
+    s->v = NULL;
     s->gen = 0;
     s->owner = NULL;
     G.live--;
@@ -68,13 +85,13 @@ static void free_slot_locked(lcm_slot *s) {
 static void reap_locked(void) {
     if (!G.slots) return;
     for (uint32_t i = 0; i < G.max_sounds; ++i)
-        if (G.slots[i].snd && atomic_load(&G.slots[i].finished)) free_slot_locked(&G.slots[i]);
+        if (G.slots[i].v && atomic_load(&G.slots[i].finished)) free_slot_locked(&G.slots[i]);
 }
 
 static lcm_slot *get_locked(lcm_handle h) {
     if (!G.slots || h.gen == 0 || h.slot >= G.max_sounds) return NULL;
     lcm_slot *s = &G.slots[h.slot];
-    if (!s->snd || s->gen != h.gen || atomic_load(&s->finished)) return NULL;
+    if (!s->v || s->gen != h.gen || atomic_load(&s->finished)) return NULL;
     return s;
 }
 
@@ -138,7 +155,7 @@ void lcm_engine_release(void) {
     if (G.refcount == 0) { UNLOCK(); return; }
     if (--G.refcount == 0) {
         for (uint32_t i = 0; i < G.max_sounds; ++i)
-            if (G.slots[i].snd) free_slot_locked(&G.slots[i]);
+            if (G.slots[i].v) free_slot_locked(&G.slots[i]);
         ma_engine_uninit(&G.engine);      /* stops the device and joins the audio thread */
         if (G.has_ctx) { ma_context_uninit(&G.ctx); G.has_ctx = 0; }
         free(G.slots);
@@ -168,7 +185,7 @@ int lcm_play(const char *path, const lcm_play_opts *o, lcm_handle *out,
     if (G.refcount == 0) { lcm_errf(err, errsz, "audio engine is not open"); UNLOCK(); return -1; }
     uint32_t idx = UINT32_MAX;
     for (uint32_t i = 0; i < G.max_sounds; ++i)
-        if (!G.slots[i].snd) { idx = i; break; }
+        if (!G.slots[i].v) { idx = i; break; }
     if (idx == UINT32_MAX) {
         lcm_errf(err, errsz, "too many sounds (max_sounds = %u)", G.max_sounds);
         UNLOCK();
@@ -179,35 +196,31 @@ int lcm_play(const char *path, const lcm_play_opts *o, lcm_handle *out,
     memset(&ogg, 0, sizeof ogg);
     if (lcm_has_ext_ci(path, ".ogg")) lcm_ogg_probe(path, &ogg);
 
-    ma_sound *snd = (ma_sound *)calloc(1, sizeof *snd);
-    if (!snd) { lcm_errf(err, errsz, "out of memory"); UNLOCK(); return -1; }
-    ma_uint32 flags = MA_SOUND_FLAG_STREAM | MA_SOUND_FLAG_NO_SPATIALIZATION;
+    lcm_voice *vc = (lcm_voice *)calloc(1, sizeof *vc);
+    if (!vc) { lcm_errf(err, errsz, "out of memory"); UNLOCK(); return -1; }
+    /* f32 for the sound's fast path; channels and sample rate stay the file's own (0 = native). */
+    ma_decoder_config dc = ma_decoder_config_init(ma_format_f32, 0, 0);
+    dc.seekPointCount = LCM_MP3_SEEK_POINTS;
 #ifdef _WIN32
     wchar_t *wp = lcm_utf8_to_wide(path);
-    ma_result r = wp ? ma_sound_init_from_file_w(&G.engine, wp, flags, NULL, NULL, snd) : MA_INVALID_ARGS;
+    ma_result r = wp ? ma_decoder_init_file_w(wp, &dc, &vc->dec) : MA_INVALID_ARGS;
     free(wp);
 #else
-    ma_result r = ma_sound_init_from_file(&G.engine, path, flags, NULL, NULL, snd);
+    ma_result r = ma_decoder_init_file(path, &dc, &vc->dec);
 #endif
     if (r != MA_SUCCESS) {
-        free(snd);
+        free(vc);
         lcm_errf(err, errsz, "cannot open '%s': %s", path, ma_result_description(r));
         UNLOCK();
         return -1;
     }
 
+    /* Everything below is in the file's own frames at the file's own rate. */
     ma_uint32 rate = 0;
     ma_uint64 len = 0;
-    ma_sound_get_data_format(snd, NULL, NULL, &rate, NULL, 0);   /* streams report the ENGINE rate */
-    ma_sound_get_length_in_pcm_frames(snd, &len);                /* ... and engine-rate frames */
-    const ma_uint32 eng_rate = ma_engine_get_sample_rate(&G.engine);
-    if (ogg.ok && ogg.sample_rate) {
-        /* Loop points/length are in the file's own frames; miniaudio works in engine-rate frames. */
-        len = ogg.length_frames ? ogg.length_frames
-                                : (len && rate ? (uint64_t)((double)len * ogg.sample_rate / rate + 0.5) : 0);
-        rate = ogg.sample_rate;
-    }
-    if (rate == 0) rate = eng_rate;
+    ma_decoder_get_data_format(&vc->dec, NULL, NULL, &rate, NULL, 0);
+    if (ma_decoder_get_length_in_pcm_frames(&vc->dec, &len) != MA_SUCCESS) len = 0;
+    if (len == 0 && ogg.ok && ogg.sample_rate == rate) len = ogg.length_frames;
 
     uint64_t ls = 0, le = len;
     if (d.loop) {
@@ -228,26 +241,29 @@ int lcm_play(const char *path, const lcm_play_opts *o, lcm_handle *out,
         ls = d.has_loop_start ? d.loop_start : (tag_has_s ? tag_s : 0);
         le = d.has_loop_end ? d.loop_end : (tag_has_e ? tag_e : len);
         if ((d.has_loop_start || d.has_loop_end) && !valid_range(ls, le, len)) {
-            ma_sound_uninit(snd);
-            free(snd);
+            ma_decoder_uninit(&vc->dec);
+            free(vc);
             lcm_errf(err, errsz, "invalid loop points: loop_start=%llu loop_end=%llu (file length %llu frames)",
                      (unsigned long long)ls, (unsigned long long)le, (unsigned long long)len);
             UNLOCK();
             return -1;
         }
-        {
-            ma_uint64 mls = ls, mle = le == 0 ? ~(ma_uint64)0 : le;   /* to engine-rate frames */
-            if (rate != eng_rate) {
-                mls = (ma_uint64)((double)ls * eng_rate / rate + 0.5);
-                if (le != 0) mle = (ma_uint64)((double)le * eng_rate / rate + 0.5);
-            }
-            ma_data_source_set_loop_point_in_pcm_frames(ma_sound_get_data_source(snd), mls, mle);
-        }
-        ma_sound_set_looping(snd, MA_TRUE);
+        /* le == 0 only when the length is unknown: loop at the decoder's end of file. */
+        ma_data_source_set_loop_point_in_pcm_frames(&vc->dec, ls, le == 0 ? ~(ma_uint64)0 : le);
     }
 
+    r = ma_sound_init_from_data_source(&G.engine, &vc->dec, MA_SOUND_FLAG_NO_SPATIALIZATION, NULL, &vc->snd);
+    if (r != MA_SUCCESS) {
+        ma_decoder_uninit(&vc->dec);
+        free(vc);
+        lcm_errf(err, errsz, "cannot open '%s': %s", path, ma_result_description(r));
+        UNLOCK();
+        return -1;
+    }
+    if (d.loop) ma_sound_set_looping(&vc->snd, MA_TRUE);
+
     lcm_slot *sl = &G.slots[idx];
-    sl->snd = snd;
+    sl->v = vc;
     sl->gen = next_gen();
     sl->owner = d.owner;
     atomic_store(&sl->finished, 0);
@@ -258,10 +274,10 @@ int lcm_play(const char *path, const lcm_play_opts *o, lcm_handle *out,
     sl->file_rate = rate;
     sl->length = len;
     sl->volume = clampv(d.volume);
-    ma_sound_set_volume(snd, sl->volume);
-    ma_sound_set_end_callback(snd, on_end, sl);
+    ma_sound_set_volume(&vc->snd, sl->volume);
+    ma_sound_set_end_callback(&vc->snd, on_end, sl);
     G.live++;
-    if (ma_sound_start(snd) != MA_SUCCESS) {
+    if (ma_sound_start(&vc->snd) != MA_SUCCESS) {
         free_slot_locked(sl);
         lcm_errf(err, errsz, "cannot start '%s'", path);
         UNLOCK();
@@ -276,7 +292,7 @@ int lcm_play(const char *path, const lcm_play_opts *o, lcm_handle *out,
 void lcm_stop(lcm_handle h) {
     LOCK();
     lcm_slot *s = get_locked(h);
-    if (s) { ma_sound_stop(s->snd); atomic_store(&s->finished, 1); }
+    if (s) { ma_sound_stop(&s->v->snd); atomic_store(&s->finished, 1); }
     reap_locked();
     UNLOCK();
 }
@@ -285,7 +301,7 @@ void lcm_pause(lcm_handle h) {
     LOCK();
     reap_locked();
     lcm_slot *s = get_locked(h);
-    if (s && !s->paused) { ma_sound_stop(s->snd); s->paused = 1; }
+    if (s && !s->paused) { ma_sound_stop(&s->v->snd); s->paused = 1; }
     UNLOCK();
 }
 
@@ -293,7 +309,7 @@ void lcm_resume(lcm_handle h) {
     LOCK();
     reap_locked();
     lcm_slot *s = get_locked(h);
-    if (s && s->paused) { ma_sound_start(s->snd); s->paused = 0; }
+    if (s && s->paused) { ma_sound_start(&s->v->snd); s->paused = 0; }
     UNLOCK();
 }
 
@@ -310,7 +326,7 @@ int lcm_set_volume(lcm_handle h, float v) {
     LOCK();
     reap_locked();
     lcm_slot *s = get_locked(h);
-    if (s) { s->volume = clampv(v); ma_sound_set_volume(s->snd, s->volume); }
+    if (s) { s->volume = clampv(v); ma_sound_set_volume(&s->v->snd, s->volume); }
     UNLOCK();
     return s != NULL;
 }
@@ -330,8 +346,8 @@ int lcm_get_position(lcm_handle h, double *seconds) {
     reap_locked();
     lcm_slot *s = get_locked(h);
     ma_uint64 cur = 0;
-    if (s && s->file_rate && ma_sound_get_cursor_in_pcm_frames(s->snd, &cur) == MA_SUCCESS) {
-        if (seconds) *seconds = (double)cur / (double)ma_engine_get_sample_rate(&G.engine);   /* cursor is in engine-rate frames */
+    if (s && s->file_rate && ma_sound_get_cursor_in_pcm_frames(&s->v->snd, &cur) == MA_SUCCESS) {
+        if (seconds) *seconds = (double)cur / (double)s->file_rate;   /* cursor is in file frames */
         ok = 1;
     }
     UNLOCK();
@@ -369,7 +385,7 @@ void lcm_stop_owner(const void *owner) {
     LOCK();
     for (uint32_t i = 0; G.slots && i < G.max_sounds; ++i) {
         lcm_slot *s = &G.slots[i];
-        if (s->snd && s->owner == owner) { ma_sound_stop(s->snd); atomic_store(&s->finished, 1); }
+        if (s->v && s->owner == owner) { ma_sound_stop(&s->v->snd); atomic_store(&s->finished, 1); }
     }
     reap_locked();
     UNLOCK();

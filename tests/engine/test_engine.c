@@ -45,6 +45,30 @@ static long seq(uint64_t n, uint64_t count, long start, long loop_s, long loop_e
     return (long)i;
 }
 
+/* For a ramp file at `rate` played on the 48 kHz engine (miniaudio's linear resampler, no low-pass):
+ * output frame n sits at source position q = n*rate/48000 - 1 (the resampler starts from one zero
+ * history frame) and equals the linear interpolation of ramp samples floor(q) and its successor,
+ * where the successor of loop_e-1 is loop_s (loop_e < 0: no loop). Returns the number of the n
+ * frames (from the first with q >= 0) that differ by more than 0.02 of one ramp step. */
+static long interp_bad(uint64_t n, uint32_t rate, long loop_s, long loop_e) {
+    double step = (double)rate / 48000.0;
+    uint64_t i = (uint64_t)ceil(1.0 / step - 1e-12);
+    long a = 0, bad = 0;
+    double frac = (double)i * step - 1.0;
+    while (frac >= 1.0) { frac -= 1.0; ++a; }
+    for (; i < n; ++i) {
+        long nx = a + 1 == loop_e ? loop_s : a + 1;
+        double want = (1.0 - frac) * (a + 1) + frac * (nx + 1), got = buf[2 * i] * 32768.0;
+        if (fabs(got - want) > 0.02) {
+            if (bad < 3) fprintf(stderr, "  frame %llu: got %.3f expected %.3f (source %ld+%.3f)\n", (unsigned long long)i, got, want, a, frac);
+            ++bad;
+        }
+        frac += step;
+        while (frac >= 1.0) { frac -= 1.0; a = a + 1 == loop_e ? loop_s : a + 1; }
+    }
+    return bad;
+}
+
 static lcm_play_opts opts(int loop) { lcm_play_opts o; memset(&o, 0, sizeof o); o.loop = loop; o.volume = 1.0f; return o; }
 
 int main(int argc, char **argv) {
@@ -224,6 +248,48 @@ int main(int argc, char **argv) {
     o = opts(0);
     CHECK(lcm_play(fx(dir, "tagged_start_len.ogg"), &o, &h, err, sizeof err, warn, sizeof warn) == 0);
     CHECK(!lcm_get_loop_points(h, &ls, &le));
+    lcm_stop(h);
+
+    /* 14b. 44.1 kHz files on the 48 kHz engine: length, loop points and position are in the FILE's frames */
+    o = opts(0);
+    CHECK(lcm_play(fx(dir, "untagged.ogg"), &o, &h, err, sizeof err, warn, sizeof warn) == 0);
+    CHECK(lcm_get_length(h, &sec) && fabs(sec - 2.0) < 1e-9);   /* 88200 frames at 44100 Hz */
+    lcm_stop(h);
+    CHECK(lcm_play(fx(dir, "ramp_44k.wav"), &o, &h, err, sizeof err, warn, sizeof warn) == 0);
+    CHECK(lcm_get_length(h, &sec) && fabs(sec - 20000.0 / 44100.0) < 1e-9);
+    read_idx(24000);
+    CHECK(interp_bad(21000, 44100, 0, -1) == 0);                 /* one-shot plays every file frame */
+    CHECK(lcm_get_state(h) == LCM_STOPPED);
+    /* loop_end is checked against the file's 20000 frames, not the 21769 engine-rate frames */
+    o = opts(1); o.has_loop_end = 1; o.loop_end = 20001;
+    CHECK(lcm_play(fx(dir, "ramp_44k.wav"), &o, &h, err, sizeof err, warn, sizeof warn) == -1 && strstr(err, "invalid loop points"));
+    /* loop inside the file, frame-exact in file frames */
+    o = opts(1); o.has_loop_start = 1; o.loop_start = 12345; o.has_loop_end = 1; o.loop_end = 17777;
+    CHECK(lcm_play(fx(dir, "ramp_44k.wav"), &o, &h, err, sizeof err, warn, sizeof warn) == 0);
+    CHECK(lcm_get_loop_points(h, &ls, &le) && ls == 12345 && le == 17777);
+    read_idx(60000);
+    CHECK(interp_bad(60000, 44100, 12345, 17777) == 0);
+    lcm_stop(h);
+    /* loop_start > 0 with loop_end at end of file (the common LOOPSTART/LOOPLENGTH-to-EOF case) */
+    o = opts(1); o.has_loop_start = 1; o.loop_start = 5000;
+    CHECK(lcm_play(fx(dir, "ramp_44k.wav"), &o, &h, err, sizeof err, warn, sizeof warn) == 0);
+    CHECK(lcm_get_loop_points(h, &ls, &le) && ls == 5000 && le == 20000);
+    read_idx(90000);
+    CHECK(interp_bad(90000, 44100, 5000, 20000) == 0);
+    lcm_stop(h);
+    /* position is file frames / file rate: 48000 output frames = 1 s = 44100 file frames */
+    o = opts(1);
+    CHECK(lcm_play(fx(dir, "ramp_44k.wav"), &o, &h, err, sizeof err, warn, sizeof warn) == 0);
+    read_idx(48000);
+    lcm_pause(h);
+    CHECK(lcm_get_position(h, &sec) && fabs(sec - (44100.0 - 2.0 * 20000.0) / 44100.0) < 0.02);
+    lcm_stop(h);
+
+    /* 14c. loop_start > 0 with loop_end at end of file, 48 kHz (sample-exact, every wrap) */
+    o = opts(1); o.has_loop_start = 1; o.loop_start = 5000;
+    CHECK(lcm_play(fx(dir, "ramp_48k.wav"), &o, &h, err, sizeof err, warn, sizeof warn) == 0);
+    read_idx(90000);
+    CHECK(seq(90000, 89000, 0, 5000, 20000) > 0);
     lcm_stop(h);
 
     /* 15. missing file */
