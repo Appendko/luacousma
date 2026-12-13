@@ -1688,9 +1688,15 @@ if(LCM_BUILD_BIZHAWK)
 endif()
 
 if(LCM_BUILD_GENERIC)
-  find_path(LCM_SYSLUA_INCLUDE lua.h PATH_SUFFIXES lua5.4 lua54)
-  find_library(LCM_SYSLUA_LIB NAMES lua5.4 lua54 lua)
-  find_program(LCM_SYSLUA_EXE NAMES lua5.4 lua54 lua)
+  # Prefer a versioned lua5.4/ header dir: MSYS2 can have Lua 5.5 (package "lua") in include/ at the same time.
+  find_path(LCM_SYSLUA_ROOT NAMES lua5.4/lua.h)
+  if(LCM_SYSLUA_ROOT)
+    set(LCM_SYSLUA_INCLUDE ${LCM_SYSLUA_ROOT}/lua5.4)
+  else()
+    find_path(LCM_SYSLUA_INCLUDE lua.h)
+  endif()
+  find_library(LCM_SYSLUA_LIB NAMES lua5.4 lua54 NAMES_PER_DIR)
+  find_program(LCM_SYSLUA_EXE NAMES lua5.4 lua54 NAMES_PER_DIR)
   set(LCM_SYSLUA_OK FALSE)
   if(LCM_SYSLUA_INCLUDE AND LCM_SYSLUA_LIB)
     file(STRINGS ${LCM_SYSLUA_INCLUDE}/lua.h _ver REGEX "#define LUA_VERSION_NUM[ \t]+504")
@@ -1764,7 +1770,7 @@ Covered by the GCC Runtime Library Exception, which allows use in software under
 - [ ] **Step 5: Run the build to verify it fails**
 
 Run: `cmake -S . -B build -G Ninja`
-Expected: FAIL, because CMake cannot find `lua/lcm_lua.c`. Also check the configure output: it must **not** print "System Lua 5.4 not found". If it does, run `ls /c/msys64/mingw64/include/lua5.4 /c/msys64/mingw64/bin | grep -i lua` and point the `find_path` / `find_library` / `find_program` hints at the `lua54` package's actual file names. The headers must be 5.4: the CMake check rejects 5.5's `LUA_VERSION_NUM 505`.
+Expected: FAIL, because CMake cannot find `lua/lcm_lua.c`. Also check the configure output: it must **not** print "System Lua 5.4 not found". On this machine, MSYS2 provides `/mingw64/include/lua5.4/lua.h`, `/mingw64/lib/liblua5.4.dll.a` (imports `lua54.dll`) and `/mingw64/bin/lua5.4.exe`. Lua 5.5 is also installed, with its headers in `/mingw64/include`, and must not be picked. If generic is skipped, print `LCM_SYSLUA_INCLUDE`, `LCM_SYSLUA_LIB` and `LCM_SYSLUA_EXE` from the CMake cache (`grep LCM_SYSLUA build/CMakeCache.txt`). The headers must be 5.4: the CMake check rejects 5.5's `LUA_VERSION_NUM 505`.
 
 - [ ] **Step 6: Write `lua/lcm_lua.c`**
 
