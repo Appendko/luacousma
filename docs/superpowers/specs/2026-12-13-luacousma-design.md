@@ -149,6 +149,7 @@ Streaming decodes in small pages, so memory per sound is in the kilobytes. Openi
 - Toolchain: MSYS2 **MINGW64** (GCC, `msvcrt.dll`), CMake, Ninja or mingw32-make.
 - All targets: `-static-libgcc`, with miniaudio and stb_vorbis compiled in. The only runtime DLL dependencies allowed are Windows system DLLs (`msvcrt.dll`, `KERNEL32.dll`, and the audio and COM system DLLs miniaudio loads). This is verified with `objdump -p` in the test suite.
 - The DLL exports only `luaopen_luacousma`.
+- **Licensing:** Luacousma is zlib. Every distributed binary folder carries `THIRD_PARTY_NOTICES.md` with the Lua MIT notice (miniaudio and stb_vorbis are used under their public-domain option). No third-party binaries are committed; BizHawk's import library is generated from a committed `lua54.def` (export names only).
 
 | Target | Lua linkage | Output |
 |---|---|---|

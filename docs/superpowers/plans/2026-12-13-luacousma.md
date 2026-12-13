@@ -21,6 +21,7 @@
 - Volume is linear and clamped to `[0, 4]`. `max_sounds` defaults to 256; the valid range is 1–65535 (a hard cap); an out-of-range value raises.
 - Loop points are in the file's own sample frames, and `loop_end` is exclusive. Priority: arguments, then tags, then the whole file. Loop points apply only when `loop = true`.
 - Runtime failures return `nil, msg`; misuse raises a Lua error; `play` returns `sound[, warning]`.
+- Licensing: Luacousma is zlib. Each distributed binary folder must include `THIRD_PARTY_NOTICES.md` (Lua MIT notice). Never commit third-party binaries.
 - Never touch `$RMZ_PACKAGE_DIR\...` (read-only user data). ROMs live in `$TEST_ROM_DIR\` and are never committed.
 - Host test runners terminate **only the PID they started**, never by image name.
 - Commit messages end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
@@ -40,7 +41,8 @@ pacman -S --needed mingw-w64-x86_64-vorbis-tools mingw-w64-x86_64-lua
 These are binding for this plan:
 
 1. Build outputs go to `build/dist/<variant>/luacousma.dll`. The spec's `dist/` is relative to the build directory.
-2. The BizHawk variant links **directly against `third_party/bizhawk-lua-5.4.4/lua54.dll`**, which MinGW ld supports, instead of a gendef/dlltool import library.
+2. The BizHawk variant links against an import library that `dlltool` generates at build time from `third_party/bizhawk-lua-5.4.4/lua54.def` (the 153 export names of BizHawk's `lua54.dll`). **No third-party binary is committed.**
+7. Every `build/dist/<variant>/` folder (and `mgba/selftest/`) gets a copy of `THIRD_PARTY_NOTICES.md`, which carries the Lua MIT notice required for redistributing binaries that contain or are built against Lua.
 3. Finished or stopped sounds are reaped as soon as possible, whether or not a Lua object still refers to them. Stale objects are safe because of the generation check.
 4. Test-only additions:
    - a `"nodevice"` backend: no device, audio advances only when pumped;
@@ -60,7 +62,7 @@ luacousma/
     miniaudio/miniaudio.h, LICENSE
     stb_vorbis/stb_vorbis.c
     lua-5.4.7/src/*, LICENSE
-    bizhawk-lua-5.4.4/include/{lua.h,luaconf.h,lauxlib.h,lualib.h,lua.hpp}, lua54.dll, LICENSE
+    bizhawk-lua-5.4.4/include/{lua.h,luaconf.h,lauxlib.h,lualib.h,lua.hpp}, lua54.def, LICENSE
   engine/
     lcm_util.h/.c                 UTF-8 paths, fopen, ext check, errf, sleep
     lcm_looptags.h/.c             OGG probe: rate, length, LOOP* tags
@@ -82,6 +84,7 @@ luacousma/
   examples/play_music.lua
   README.md
   LICENSE                         zlib
+  THIRD_PARTY_NOTICES.md          notices copied next to every built DLL
 ```
 
 ---
@@ -89,7 +92,7 @@ luacousma/
 ### Task 1: Vendor third-party code and build the Lua 5.4.7 static test host
 
 **Files:**
-- Create: `third_party/**` (copied), `third_party/VERSIONS.md`, `.gitattributes`, `CMakeLists.txt`
+- Create: `third_party/**` (copied sources, headers, `lua54.def`; no binaries), `third_party/VERSIONS.md`, `.gitattributes`, `CMakeLists.txt`
 
 **Interfaces:**
 - Produces CMake targets `lua547_core` (static: Lua 5.4.7 core + lauxlib, PUBLIC include dir `third_party/lua-5.4.7/src`), `lua547_libs` (static: standard libraries) and `lua_static` (executable: an mGBA-like host with no exports). Also produces the variables `LCM_DIST_DIR` (`${CMAKE_BINARY_DIR}/dist`), `LUA547_DIR` and the options `LCM_BUILD_TESTS`, `LCM_BUILD_BIZHAWK`, `LCM_BUILD_GENERIC`.
@@ -97,7 +100,7 @@ luacousma/
 - [ ] **Step 1: Copy vendored sources**
 
 ```bash
-cd $LCM_REPO
+cd $LCM_REPO && export PATH=/c/msys64/mingw64/bin:$PATH
 V=$SPIKE_DIR/vendor
 mkdir -p third_party/miniaudio third_party/stb_vorbis third_party/lua-5.4.7 third_party/bizhawk-lua-5.4.4/include
 cp "$V/miniaudio/miniaudio.h" "$V/miniaudio/LICENSE" third_party/miniaudio/
@@ -108,11 +111,14 @@ sed -n '/Copyright (C) 1994/,/\*\*\*\*\*\*/p' third_party/lua-5.4.7/src/lua.h > 
 mkdir -p /tmp/lua544 && tar xzf "$V/lua-5.4.4.tar.gz" -C /tmp/lua544
 cp /tmp/lua544/lua-5.4.4/src/{lua.h,luaconf.h,lauxlib.h,lualib.h,lua.hpp} third_party/bizhawk-lua-5.4.4/include/
 sed -n '/Copyright (C) 1994/,/\*\*\*\*\*\*/p' /tmp/lua544/lua-5.4.4/src/lua.h > third_party/bizhawk-lua-5.4.4/LICENSE
-cp $BIZHAWK_DIR/dll/lua54.dll third_party/bizhawk-lua-5.4.4/
-sha256sum "$V/lua-5.4.7.tar.gz" "$V/lua-5.4.4.tar.gz"; md5sum third_party/bizhawk-lua-5.4.4/lua54.dll
+# export names only (no binary): BizHawk's lua54.dll -> lua54.def
+BZ=$BIZHAWK_DIR/dll/lua54.dll
+{ echo "LIBRARY lua54.dll"; echo "EXPORTS"; objdump -p "$BZ" | grep -oE '\+base\[ *[0-9]+\] +[0-9a-f]+ [A-Za-z_][A-Za-z0-9_]*$' | awk '{print $NF}'; } > third_party/bizhawk-lua-5.4.4/lua54.def
+wc -l < third_party/bizhawk-lua-5.4.4/lua54.def
+sha256sum "$V/lua-5.4.7.tar.gz" "$V/lua-5.4.4.tar.gz"; md5sum "$BZ"
 ```
 
-Expected: the hashes start with `9fbf5e28ef86c698…` (5.4.7) and `164c7849653b80ae…` (5.4.4), and the lua54.dll md5 starts with `513c687a`. Both LICENSE files are non-empty and contain "Permission is hereby granted".
+Expected: the hashes start with `9fbf5e28ef86c698…` (5.4.7) and `164c7849653b80ae…` (5.4.4), and the lua54.dll md5 starts with `513c687a`. `lua54.def` has 155 lines (2 header lines + 153 exports). Both LICENSE files are non-empty and contain "Permission is hereby granted".
 
 - [ ] **Step 2: Write `third_party/VERSIONS.md`**
 
@@ -127,7 +133,7 @@ Fill the md5 from Step 1's output (the full 32-hex value):
 | stb_vorbis | as shipped in miniaudio commit 877ea4a (`extras/stb_vorbis.c`) | https://github.com/nothings/stb | public domain or MIT |
 | Lua | 5.4.7 (`src/`, minus Makefile and luac.c) | https://www.lua.org/ftp/lua-5.4.7.tar.gz | sha256 `9fbf5e28ef86c69858f6d3d34eccc32e911c1a28b4120ff3e84aaa70cfbf1e30`; MIT |
 | Lua headers | 5.4.4 (lua.h, luaconf.h, lauxlib.h, lualib.h, lua.hpp) | https://www.lua.org/ftp/lua-5.4.4.tar.gz | sha256 `164c7849653b80ae67bec4b7473b884bf5cc8d2dca05653475ec2ed27b9ebf61`; MIT |
-| lua54.dll | Lua 5.4.4 as shipped with BizHawk 2.9–2.11.1 (identical in all) | `BizHawk-2.11.1-win-x64/dll/lua54.dll` | md5 `<paste from Step 1>`; MIT (Lua) |
+| lua54.def | export names of BizHawk's `lua54.dll` (Lua 5.4.4; identical in BizHawk 2.9–2.11.1); the import library is generated by `dlltool` at build time | `BizHawk-2.11.1-win-x64/dll/lua54.dll` (not committed) | source DLL md5 `<paste from Step 1>` |
 
 The mGBA variant must embed the *same* Lua release as the target mGBA build (0.10.5 and 0.11-dev: 5.4.7).
 ```
@@ -154,7 +160,7 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(LCM_DIST_DIR ${CMAKE_BINARY_DIR}/dist)
 
 option(LCM_BUILD_TESTS   "Build tests" ON)
-option(LCM_BUILD_BIZHAWK "Build the BizHawk variant (links BizHawk's lua54.dll)" ON)
+option(LCM_BUILD_BIZHAWK "Build the BizHawk variant (imports from BizHawk's lua54.dll)" ON)
 option(LCM_BUILD_GENERIC "Build the generic variant (links system Lua 5.4)" ON)
 
 if(LCM_BUILD_TESTS)
@@ -1405,7 +1411,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 ### Task 4: Lua binding and the three module variants
 
 **Files:**
-- Create: `lua/lcm_lua.c`, `tests/lua/test_api.lua`, `tests/lua/test_unload.lua`, `tests/check_dll.cmake`
+- Create: `lua/lcm_lua.c`, `tests/lua/test_api.lua`, `tests/lua/test_unload.lua`, `tests/check_dll.cmake`, `THIRD_PARTY_NOTICES.md`
 - Modify: `CMakeLists.txt` (append)
 
 **Interfaces:**
@@ -1568,6 +1574,9 @@ function(lcm_add_module target variant)
   target_compile_definitions(${target} PRIVATE LCM_VARIANT="${variant}")
   target_link_libraries(${target} PRIVATE lcm_engine)
   target_link_options(${target} PRIVATE -static-libgcc)
+  add_custom_command(TARGET ${target} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            ${PROJECT_SOURCE_DIR}/THIRD_PARTY_NOTICES.md ${LCM_DIST_DIR}/${variant}/THIRD_PARTY_NOTICES.md)
 endfunction()
 
 lcm_add_module(luacousma-mgba mgba)
@@ -1578,8 +1587,16 @@ if(LCM_BUILD_BIZHAWK)
   set(LCM_BIZHAWK_DIR ${PROJECT_SOURCE_DIR}/third_party/bizhawk-lua-5.4.4)
   lcm_add_module(luacousma-bizhawk bizhawk)
   target_include_directories(luacousma-bizhawk PRIVATE ${LCM_BIZHAWK_DIR}/include)
-  # MinGW ld can link directly against a DLL; no import library needed.
-  target_link_libraries(luacousma-bizhawk PRIVATE ${LCM_BIZHAWK_DIR}/lua54.dll)
+  # Import library generated from the export list; BizHawk's lua54.dll itself is not part of the repo.
+  find_program(LCM_DLLTOOL dlltool REQUIRED)
+  set(LCM_BIZHAWK_IMPLIB ${CMAKE_BINARY_DIR}/liblua54_bizhawk.dll.a)
+  add_custom_command(OUTPUT ${LCM_BIZHAWK_IMPLIB}
+    COMMAND ${LCM_DLLTOOL} -d ${LCM_BIZHAWK_DIR}/lua54.def -D lua54.dll -l ${LCM_BIZHAWK_IMPLIB}
+    DEPENDS ${LCM_BIZHAWK_DIR}/lua54.def
+    COMMENT "Generating BizHawk lua54 import library")
+  add_custom_target(lua54_bizhawk_implib DEPENDS ${LCM_BIZHAWK_IMPLIB})
+  add_dependencies(luacousma-bizhawk lua54_bizhawk_implib)
+  target_link_libraries(luacousma-bizhawk PRIVATE ${LCM_BIZHAWK_IMPLIB})
 endif()
 
 if(LCM_BUILD_GENERIC)
@@ -1627,6 +1644,34 @@ if(LCM_BUILD_TESTS)
   endif()
 endif()
 ```
+
+- [ ] **Step 4b: Write `THIRD_PARTY_NOTICES.md`**
+
+Paste the Lua notice verbatim from `third_party/lua-5.4.7/LICENSE`, where the block below says so.
+
+````markdown
+# Third-party notices
+
+Luacousma itself is distributed under the zlib license (see `LICENSE` in the source repository).
+These binaries contain or are built against the following third-party software.
+
+## Lua 5.4 (MIT license)
+The mGBA variant (and `selftest/dualvm.dll`) contains Lua 5.4.7. The BizHawk and generic variants are
+compiled against the Lua 5.4 headers.
+
+<paste the full text of third_party/lua-5.4.7/LICENSE here: "Copyright (C) 1994-2024 Lua.org, PUC-Rio." and the MIT permission notice>
+
+## miniaudio
+Used under its public-domain dedication (Unlicense); MIT No Attribution is the alternative.
+https://github.com/mackron/miniaudio. No notice is required; it's credited here as a courtesy.
+
+## stb_vorbis
+Used under its public-domain dedication (Unlicense); MIT is the alternative.
+https://github.com/nothings/stb. No notice is required; it's credited here as a courtesy.
+
+## GCC runtime support (libgcc, statically linked)
+Covered by the GCC Runtime Library Exception, which allows use in software under any license.
+````
 
 - [ ] **Step 5: Run the build to verify it fails**
 
@@ -1901,12 +1946,13 @@ LCM_EXPORT int luaopen_luacousma(lua_State *L) {
 - [ ] **Step 7: Build all variants and run every test**
 
 Run: `cmake -S . -B build -G Ninja && cmake --build build && ctest --test-dir build --output-on-failure`
+Also check `ls build/dist/*/THIRD_PARTY_NOTICES.md`: one file per variant.
 Expected: all tests pass. These are `engine.looptags`, `engine.core`, `lua.api.mgba`, `lua.unload.mgba`, `dll.mgba`, `dll.bizhawk`, `lua.api.generic`, `lua.unload.generic` and `dll.generic`. The api tests print `ALL PASSED`. If `dll.generic` fails because the MSYS2 Lua DLL has another name (check with `objdump -p build/dist/generic/luacousma.dll | grep "DLL Name"`), put that exact name into `-DALLOWED` for `dll.generic` only.
 
 - [ ] **Step 8: Commit**
 
 ```bash
-git add CMakeLists.txt lua tests/lua tests/check_dll.cmake
+git add CMakeLists.txt lua tests/lua tests/check_dll.cmake THIRD_PARTY_NOTICES.md
 git commit -m "lua: luacousma binding with guard finalizer; mgba/bizhawk/generic variants
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
@@ -1942,6 +1988,7 @@ set_target_properties(lcm_selftest_dualvm PROPERTIES
 target_link_libraries(lcm_selftest_dualvm PRIVATE lua547_core)
 target_link_options(lcm_selftest_dualvm PRIVATE -static-libgcc)
 configure_file(tests/selftest/test_dualvm.lua ${LCM_DIST_DIR}/mgba/selftest/test_dualvm.lua COPYONLY)
+configure_file(THIRD_PARTY_NOTICES.md ${LCM_DIST_DIR}/mgba/selftest/THIRD_PARTY_NOTICES.md COPYONLY)
 if(LCM_BUILD_TESTS)
   add_test(NAME selftest.dualvm COMMAND lua_static ${LCM_DIST_DIR}/mgba/selftest/test_dualvm.lua)
   set_tests_properties(selftest.dualvm PROPERTIES PASS_REGULAR_EXPRESSION "ALL PASSED" FAIL_REGULAR_EXPRESSION "FAIL")
@@ -2319,7 +2366,7 @@ Prerequisites: MSYS2 with `mingw-w64-x86_64-gcc`, `-cmake`, `-ninja`, `-lua` and
    - **Separate Lua DLL** (like BizHawk): look for `lua54.dll` next to the emulator.
 2. **Check the C runtime.** Run `objdump -p <exe> | grep "DLL Name"`. The mGBA variant must be built with MSYS2 **MINGW64**, which uses `msvcrt.dll`, when the emulator uses `msvcrt.dll` too.
 3. **Static case:** download the matching `lua-5.4.x.tar.gz` from lua.org and replace `third_party/lua-5.4.7/src` with its `src/` (keep an unmodified `luaconf.h`). Rename the folder, update `LUA547_DIR` in `CMakeLists.txt`, rebuild, then run the self-test inside the emulator.
-4. **DLL case:** copy the emulator's `lua54.dll` and the matching release's headers into a new `third_party/<name>-lua-5.4.x/`, then point `LCM_BIZHAWK_DIR` at it.
+4. **DLL case:** put the matching release's headers and a `lua54.def` generated from the emulator's DLL into a new `third_party/<name>-lua-5.4.x/` (commit no binaries), then point `LCM_BIZHAWK_DIR` at it. To generate the `.def`: `{ echo "LIBRARY lua54.dll"; echo EXPORTS; objdump -p lua54.dll | grep -oE '\+base\[ *[0-9]+\] +[0-9a-f]+ [A-Za-z_][A-Za-z0-9_]*$' | awk '{print $NF}'; } > lua54.def`
 5. **Build and test:**
 
    ```bash
@@ -2344,14 +2391,14 @@ cmake --build build              # -> build/dist/{mgba,bizhawk,generic}/luacousm
 ctest --test-dir build --output-on-failure
 ```
 
-The outputs depend only on Windows system DLLs (plus `lua54.dll` for the bizhawk and generic variants). There's nothing else to redistribute.
+The outputs depend only on Windows system DLLs (plus the emulator's or system's own `lua54.dll` for the bizhawk and generic variants), so there's nothing else to redistribute. When you share a build, include the `THIRD_PARTY_NOTICES.md` that sits next to each `luacousma.dll`; the Lua license requires it.
 
 ## Credits and license
 
 - Inspired by proteaAudio (Gerald Franz, zlib license).
 - Uses [miniaudio](https://miniaud.io) (public domain or MIT-0), [stb_vorbis](https://github.com/nothings/stb) (public domain or MIT) and [Lua](https://www.lua.org) (MIT).
 
-Luacousma is released under the zlib license; see `LICENSE`.
+Luacousma is released under the zlib license; see `LICENSE`. Third-party notices are in `THIRD_PARTY_NOTICES.md`.
 ````
 
 - [ ] **Step 4: Final verification from a clean build**
@@ -2360,10 +2407,11 @@ Luacousma is released under the zlib license; see `LICENSE`.
 export PATH=/c/msys64/mingw64/bin:$PATH
 rm -rf build && cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build
 ctest --test-dir build --output-on-failure
-ls -la build/dist/*/luacousma.dll build/dist/mgba/selftest
+ls -la build/dist/*/luacousma.dll build/dist/*/THIRD_PARTY_NOTICES.md build/dist/mgba/selftest
+git ls-files | grep -iE '\.(dll|exe|a)$' || echo "no binaries committed"
 ```
 
-Expected: every CTest test passes, and the three DLLs plus the self-test files exist.
+Expected: every CTest test passes; the three DLLs, their notices and the self-test files exist; the output ends with `no binaries committed`.
 
 - [ ] **Step 5: Commit**
 
