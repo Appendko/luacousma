@@ -22,8 +22,13 @@ if not music then error(msg) end
 if msg then print("warning: " .. msg) end
 print(lcm.version(), "playing", track, "loop points:", music:loop_points())
 
--- In plain Lua the script would end (and the music stop) immediately; wait for Enter.
-if not (emu or callbacks) then
+if client ~= nil and emu ~= nil and emu.frameadvance ~= nil then
+  -- BizHawk closes the script's Lua state when the script returns, which stops the music.
+  -- Keep the script alive with a frame loop.
+  while true do emu.frameadvance() end
+elseif not (emu or callbacks) then
+  -- In plain Lua the script would end (and the music stop) immediately; wait for Enter.
   print("press Enter to stop")
   io.read()
 end
+-- mGBA: the script state persists, so the music keeps playing after this point.

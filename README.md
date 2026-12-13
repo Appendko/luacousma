@@ -29,8 +29,15 @@ local lcm = require("luacousma")
 local bgm, warning = lcm.play(here .. "/music/stage1.ogg", { loop = true })
 if not bgm then print("cannot play: " .. warning) end
 -- later
-bgm:stop()
+-- bgm:stop()
+
+-- BizHawk: the script must keep running, or the music stops when the script ends.
+if client ~= nil and emu ~= nil and emu.frameadvance ~= nil then
+  while true do emu.frameadvance() end
+end
 ```
+
+In BizHawk the script must keep running (a frame loop) or the music stops when the script ends; in mGBA, music keeps playing until the script is reset or unloaded, or `lcm.close()` is called.
 
 See `examples/play_music.lua` for a complete script.
 
@@ -39,7 +46,8 @@ See `examples/play_music.lua` for a complete script.
 ## API
 
 ```lua
-lcm.open{ sample_rate = 48000, backend = "default", max_sounds = 256 }  -- optional; play() opens with defaults
+lcm.open{ sample_rate = 48000, backend = "default", max_sounds = 256 }  -- -> true   or   nil, message
+                                -- optional; play() opens with defaults
 lcm.close()                     -- stop this script's sounds, release the device
 lcm.play(path, { loop = false, loop_start = nil, loop_end = nil, volume = 1.0 })
                                 -- -> sound[, warning]   or   nil, message
@@ -57,10 +65,10 @@ sound:loop_points()    -- loop_start, loop_end in frames (nil, nil if not loopin
 ```
 
 **Rules:**
-- **Errors:** wrong argument types raise a Lua error. Runtime problems (no device, missing file, too many sounds, invalid loop points) return `nil, message`.
+- **Errors:** wrong argument types raise a Lua error. Runtime problems (no device, missing file, too many sounds) return `nil, message`. For loop points, a wrong argument type (a non-integer or negative `loop_start`/`loop_end`, a non-number `volume`) raises a Lua error, while a well-typed but invalid range (e.g. `loop_start >= loop_end`, or beyond the file's length) returns `nil, message`.
 - **Volume:** a linear factor, clamped to 0-4.
 - **`max_sounds`:** a hard cap on sounds playing **at the same time** (1-65535, default 256). Finished sounds free their slot. The first script to open the device decides the value.
-- **Garbage collection:** a sound keeps playing if you drop its object (fire and forget). Closing or reloading the script stops all of its sounds.
+- **Garbage collection:** a sound keeps playing if you drop its object (fire and forget). Closing or reloading the script stops all of its sounds. In BizHawk, a script that ends (returns without a frame loop) is closed, which stops its music; in mGBA the music keeps playing until the script is reset or unloaded or `lcm.close()` is called.
 - **`backend = "null"`:** runs without a sound card (for tests). `"nodevice"` and the `_pump`/`_live` functions are internal test hooks.
 
 **Notes:**
