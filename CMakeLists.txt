@@ -149,3 +149,17 @@ if(LCM_BUILD_TESTS)
       -P ${PROJECT_SOURCE_DIR}/tests/check_dll.cmake)
   endif()
 endif()
+
+# ---- shipped self-test: verifies an embedded Lua 5.4.7 core works on the host's Lua state ----
+add_library(lcm_selftest_dualvm SHARED tests/selftest/dualvm.c)
+set_target_properties(lcm_selftest_dualvm PROPERTIES
+  OUTPUT_NAME dualvm PREFIX ""
+  RUNTIME_OUTPUT_DIRECTORY ${LCM_DIST_DIR}/mgba/selftest)
+target_link_libraries(lcm_selftest_dualvm PRIVATE lua547_core)
+target_link_options(lcm_selftest_dualvm PRIVATE -static-libgcc)
+configure_file(tests/selftest/test_dualvm.lua ${LCM_DIST_DIR}/mgba/selftest/test_dualvm.lua COPYONLY)
+configure_file(THIRD_PARTY_NOTICES.md ${LCM_DIST_DIR}/mgba/selftest/THIRD_PARTY_NOTICES.md COPYONLY)
+if(LCM_BUILD_TESTS)
+  add_test(NAME selftest.dualvm COMMAND lua_static ${LCM_DIST_DIR}/mgba/selftest/test_dualvm.lua)
+  set_tests_properties(selftest.dualvm PROPERTIES PASS_REGULAR_EXPRESSION "ALL PASSED" FAIL_REGULAR_EXPRESSION "FAIL")
+endif()
