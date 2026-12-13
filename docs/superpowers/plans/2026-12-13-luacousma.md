@@ -2314,7 +2314,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 - [ ] **Step 1: Write `LICENSE` (zlib)**
 
 ```
-Copyright (c) 2026 the Luacousma authors
+Copyright (c) 2026 Appendko (https://github.com/Appendko)
 
 This software is provided 'as-is', without any express or implied
 warranty. In no event will the authors be held liable for any damages
